@@ -1,41 +1,97 @@
 // -----------------------------------------------------------------------------
 // Scene actions (SDK v0.14+, Gladys 5.1+).
 //
-// A scene action is an OPERATION a scene author places in a scene, with
-// parameters and a result: "identify this device", "take a snapshot", "clean
-// these rooms". Each one is declared in the manifest `scene_actions` field
-// (key, label, `fields` in the config_schema grammar, scalar `outputs`) and
-// handled here, keyed by that same `key`; index.js registers every entry with
-// `gladys.onSceneAction(key, ...)`.
-//
-// Scene TRIGGERS are the other direction ("this happened"): they are fired by
-// the device that observes the event, see src/devices/motionSensor.js.
+//   - get_next_departure : the next bus at a followed stop (optionally of one
+//     line), for a scene that announces it ("the C1 leaves in 4 minutes");
+//   - get_disruptions    : the disruptions in progress (optionally of one
+//     line), for a morning briefing.
 //
 // The rules that matter:
-//   - `fields` arrive RESOLVED: scene variables substituted, defaults applied,
-//     validated by the core; a `"source": "devices"` field is the chosen
-//     device external_id;
-//   - resolve an object of the declared `outputs` (scalars only), readable by
-//     the following actions of the scene, or `undefined` for none. Keys not
-//     declared in the manifest are dropped by the core;
-//   - throwing fails THIS action only: the scene logs it and continues. A
-//     scene action is never a condition: return an output and let the scene
-//     author gate on it;
-//   - never fire a scene event as a consequence of a received action: a scene
-//     bound to that event would loop through the integration.
+//   - `fields` arrive RESOLVED (scene variables substituted, defaults
+//     applied); a `"source": "devices"` field is the chosen device external_id;
+//   - resolve an object of the declared `outputs` (scalars only);
+//   - throwing fails THIS action only. "No bus" is not a failure: the `found`
+//     output says it, the scene author gates on it;
+//   - never fire a scene event from an action (a scene could loop).
 // -----------------------------------------------------------------------------
 
 import { createLogger } from '@gladysassistant/integration-sdk';
-import { signalDevice } from './devices/index.js';
+import { describe, upcoming } from './departures.js';
+import { stopDevice } from './devices/stop.js';
+import { normalizeName } from './gtfs.js';
+import { alertTitle } from './devices/networkStatus.js';
+import { formatClock } from './time.js';
 
 const logger = createLogger({ name: 'scenes' });
 
+// A snapshot younger than this is fresh enough for a scene.
+const MAX_REALTIME_AGE_MS = 30_000;
+
+async function freshRealtime(network) {
+  try {
+    await network.refreshRealtime({ maxAgeMs: MAX_REALTIME_AGE_MS });
+  } catch (err) {
+    // The timetable alone still answers.
+    logger.warn(`Real-time refresh failed, using the timetable: ${err.message}`);
+  }
+}
+
 export const SCENE_ACTIONS = {
-  // The ack is awaited under the action's `timeout_seconds` (15 s in the
-  // manifest), counted from the moment the scene reaches the action.
-  async identify_device(gladys, { fields, config }) {
-    logger.info(`Scene action identify_device <- ${fields.device}`);
-    const signalled = await signalDevice(gladys, fields.device, config);
-    return { signalled };
+  async get_next_departure(gladys, { fields, config, network }) {
+    logger.info(`Scene action get_next_departure <- ${fields.device}`);
+    await network.ensureSchedule(config.stops);
+    const area = stopDevice.findStop(gladys, network, fields.device);
+    if (!area) {
+      throw new Error(`Unknown stop device: ${fields.device}`);
+    }
+    await freshRealtime(network);
+    const line = String(fields.line ?? '').trim();
+    const [next] = upcoming(
+      network.departures(area.id, config, { limit: 20, lines: line || undefined }),
+    );
+    if (!next) {
+      return {
+        found: false,
+        stop: area.name,
+        minutes: 0,
+        line: '',
+        destination: '',
+        description: '',
+        departure_time: '',
+        delay_minutes: 0,
+        realtime: false,
+      };
+    }
+    return {
+      found: true,
+      stop: area.name,
+      minutes: next.minutes,
+      line: next.line,
+      destination: next.destination,
+      description: describe(next),
+      departure_time: formatClock(next.expected),
+      delay_minutes: next.delayMinutes ?? 0,
+      realtime: next.realtime,
+    };
+  },
+
+  async get_disruptions(gladys, { fields, config, network }) {
+    logger.info('Scene action get_disruptions');
+    await network.ensureSchedule(config.stops);
+    await network.refreshRealtime({ maxAgeMs: MAX_REALTIME_AGE_MS });
+    const realtime = network.currentRealtime;
+    if (!realtime?.alertsAvailable) {
+      throw new Error('The Citéa service alerts are unavailable');
+    }
+    const line = normalizeName(fields.line ?? '');
+    const alerts = realtime.alerts.filter(
+      (alert) =>
+        line === '' ||
+        alert.routeIds.some((routeId) => normalizeName(network.lineName(routeId)) === line),
+    );
+    return {
+      count: alerts.length,
+      summary: alerts.map(alertTitle).join('\n').slice(0, 10_000),
+    };
   },
 };
