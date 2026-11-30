@@ -2,72 +2,87 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { validateWidgetContent } from '@gladysassistant/integration-sdk';
 import { createFakeGladys } from '@gladysassistant/integration-sdk/testing';
-import { buildDiscoveredDevices } from '../src/devices/index.js';
-import { simulateLanSession } from '../src/devices/plug.js';
-import { DEMO_STATUS_WIDGET, WIDGETS, refreshWidgets } from '../src/widgets.js';
+import { NEXT_DEPARTURES_WIDGET, WIDGETS, WIDGET_ACTIONS, refreshWidgets } from '../src/widgets.js';
+import { stopDevice } from '../src/devices/stop.js';
 import { normalizeConfig } from '../src/config.js';
+import { ALERT_C1, fakeClient, realtimeFeeds } from './helpers/fixtures.js';
+import { loadedNetwork } from './helpers/network.js';
 
 const gladys = createFakeGladys();
-const config = normalizeConfig();
-const demoStatus = WIDGETS[DEMO_STATUS_WIDGET];
+const config = normalizeConfig({ stops: 'Pôle Bus, Victor Hugo' });
+const widget = WIDGETS[NEXT_DEPARTURES_WIDGET];
 
-// What the SDK passes to onWidgetGet, plus the config index.js adds.
-const getContent = (cfg = config) =>
-  demoStatus.get(gladys, { settings: {}, language: 'en', units: 'metric', config: cfg });
+const getContent = (network, settings = {}) =>
+  widget.get(gladys, { settings, language: 'fr', units: 'metric', config, network });
 
-test('the demo_status content is rendered exactly as sent', async () => {
-  // [] = nothing the core would drop, truncate or trim to the content budget.
-  assert.deepEqual(validateWidgetContent(await getContent()), []);
-});
-
-test('the degraded plug connection content is valid too', async () => {
-  simulateLanSession(false);
-  try {
-    const content = await getContent();
-    assert.deepEqual(validateWidgetContent(content), []);
-    const status = content.components.find((component) => component.type === 'status');
-    assert.ok(
-      status.items.some((item) => item.color === 'warning'),
-      'degraded shows a warning',
-    );
-  } finally {
-    simulateLanSession(true);
-  }
-});
-
-test('the live tiles reference features the integration publishes', async () => {
-  const featureIds = new Set(
-    buildDiscoveredDevices(gladys, config).flatMap((device) =>
-      device.features.map((feature) => feature.external_id),
-    ),
+test('the departure board is rendered exactly as sent', async (t) => {
+  const client = fakeClient({ feeds: realtimeFeeds({ alerts: [ALERT_C1] }) });
+  const { network } = await loadedNetwork(t, { client });
+  const content = await getContent(network);
+  assert.deepEqual(validateWidgetContent(content), []);
+  const [heading, tile, list, status] = content.components;
+  assert.equal(heading.text, 'Pole Bus', 'the first followed stop by default');
+  assert.equal(tile.value, 8);
+  assert.deepEqual(
+    list.items.map((item) => [item.title, item.badge.text.fr ?? item.badge.text, item.badge.color]),
+    [
+      ['C1 → Valence Valensolles', '8 min', 'success'],
+      ['12 → Gare', 'Supprimé', 'danger'],
+      ['C1 → Valence Valensolles', '35 min', 'neutral'],
+    ],
   );
-  const liveTiles = (await getContent()).components.filter((c) => c.device_feature);
-  assert.ok(liveTiles.length > 0, 'the template demonstrates a device-bound tile');
-  for (const tile of liveTiles) {
-    assert.ok(featureIds.has(tile.device_feature), `unknown feature ${tile.device_feature}`);
-  }
+  assert.equal(list.items[0].subtitle.fr, '08:03 (+3 min) · temps réel');
+  assert.equal(list.items[2].subtitle.fr, '08:30 · théorique');
+  assert.equal(status.items[0].value, 1, 'one disruption');
 });
 
-test('every button action of the content is handled and answers a short toast', async () => {
-  const buttons = (await getContent()).components.filter((c) => c.type === 'button' && c.action);
-  assert.ok(buttons.length > 0, 'the template demonstrates a widget action');
-  for (const { action } of buttons) {
-    const message = await demoStatus.action(gladys, {
-      actionKey: action.key,
-      params: action.params ?? {},
-      settings: {},
-      config,
-    });
-    assert.ok(message.en, 'the toast carries at least the mandatory `en` text');
-    assert.ok(message.en.length <= 200, 'toasts are capped at 200 characters');
-  }
+test('the stop chosen in the widget settings is shown', async (t) => {
+  const { network } = await loadedNetwork(t);
+  const hugo = stopDevice.deviceExternalId(gladys, network.stops[1]);
+  const content = await getContent(network, { stop: hugo });
+  assert.deepEqual(validateWidgetContent(content), []);
+  assert.equal(content.components[0].text, 'Victor Hugo');
 });
 
-test('an unknown widget action fails, so the user sees the error', async () => {
-  await assert.rejects(
-    demoStatus.action(gladys, { actionKey: 'unknown', params: {}, settings: {}, config }),
-    /Unknown widget action/,
+test('a board without departures nor real time is valid too', async (t) => {
+  const { network, time } = await loadedNetwork(t);
+  time.value += 4 * 86_400_000;
+  const content = await getContent(network);
+  assert.deepEqual(validateWidgetContent(content), []);
+  assert.ok(content.components.some((c) => c.type === 'text' && c.variant === 'caption'));
+  const status = content.components.find((c) => c.type === 'status');
+  assert.equal(status.items.at(-1).color, 'danger', 'real time unavailable');
+});
+
+test('without a followed stop the widget explains what to do', async (t) => {
+  const { network } = await loadedNetwork(t, { stops: '' });
+  const content = await getContent(network);
+  assert.deepEqual(validateWidgetContent(content), []);
+  assert.match(content.components[0].text.fr, /Aucun arrêt suivi/);
+});
+
+test('the refresh button reads the real-time feeds again', async (t) => {
+  const client = fakeClient();
+  const { network } = await loadedNetwork(t, { client });
+  const content = await getContent(network);
+  const buttons = content.components.filter((c) => c.type === 'button');
+  assert.deepEqual(
+    buttons.map((b) => b.action.key),
+    [WIDGET_ACTIONS.REFRESH],
   );
+  let republished = 0;
+  const toast = await widget.action(gladys, {
+    actionKey: WIDGET_ACTIONS.REFRESH,
+    params: {},
+    network,
+    onRefreshed: async () => {
+      republished += 1;
+    },
+  });
+  assert.equal(client.calls.realtime, 2);
+  assert.equal(republished, 1);
+  assert.ok(toast.fr.length <= 200);
+  await assert.rejects(widget.action(gladys, { actionKey: 'nope', network }), /Unknown/);
 });
 
 test('refreshWidgets nudges every widget', () => {

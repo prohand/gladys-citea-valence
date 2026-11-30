@@ -31,16 +31,25 @@ pushing.
 ## Architecture
 
 ```
-index.js                          SDK wiring only: handlers registered before connect()
-src/devices/index.js              registry of the device blueprints + dispatch helpers
-src/devices/<type>.js             one device type per file (buildDevice, onPoll, onSetValue...)
+index.js                          entry point: creates the client and the network, connects
+src/app.js                        SDK wiring: every handler, registered before connect()
+src/network.js                    CiteaNetwork: timetable (cached under /data) + real-time snapshot
+src/citea.js                      open data client (transport.data.gouv.fr: GTFS, GTFS-RT)
+src/gtfs.js, gtfsrt.js            static GTFS model, GTFS-Realtime decoder (no dependency)
+src/zip.js, csv.js, time.js       ZIP reader, CSV parser, Europe/Paris time helpers
+src/departures.js                 next departures of a stop (timetable + real time)
+src/monitor.js                    refresh loop: states, scene events, widget nudges
+src/devices/index.js              registry of the device blueprints
+src/devices/<type>.js             one device type per file (stop, network)
+src/events.js                     scene triggers (manifest `scene_triggers`)
 src/scenes.js                     scene action handlers (manifest `scene_actions`)
+src/actions.js                    Configuration screen actions (manifest `actions`)
 src/widgets.js                    dashboard widget handlers (manifest `widgets`)
 src/config.js                     DEFAULT_CONFIG (mirrors the manifest defaults) + normalization
-src/weather.js                    example driver (Open-Meteo)
 gladys-assistant-integration.json manifest: name, config_schema, actions, image...
-docs/en.md, docs/fr.md            user documentation, re-hosted by Gladys (mandatory)
+docs/en.md, fr.md, de.md, es.md   user documentation, re-hosted by Gladys (mandatory)
 test/                             node --test, against the SDK's fake Gladys (integration-sdk/testing)
+test/helpers/                     fixtures: a tiny GTFS network, GTFS-RT encoder, fake client
 .github/scripts/release.mjs       release helpers (manifest bump, changelog), tested in test/
 ```
 

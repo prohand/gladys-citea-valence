@@ -1,20 +1,72 @@
 # Citéa Valence
 
-Réseau de Valence
+The next departures of the **Citéa** buses (the network of Valence Romans Mobilités, in Valence, Romans and around, France) in Gladys: timetables corrected in real time, delays, canceled buses and disruptions.
 
-## Installation
+The integration reads the **open data** published by Valence Romans Mobilités on [transport.data.gouv.fr](https://transport.data.gouv.fr/datasets/ce-jeu-de-donnees-contient-la-liste-des-arrets-des-horaires-et-des-parcours-theoriques-du-reseau-de-transport-urbain-et-interurbain-de-vrm): no account and no API key needed.
+
+## Install
 
 1. In Gladys, open **Integrations**, then the external integrations store.
 2. Search for **Citéa Valence** and click **Install**.
 3. Wait for the container to start: the integration shows up in the list.
 
+On its first start, the integration downloads the timetables of the network (about ten megabytes). It then keeps them in its data volume and downloads them again only when the network publishes new timetables (checked once a day).
+
 ## Configuration
 
-Open the **Configuration** tab of the integration and fill in the requested fields. Each field is explained on the screen. Save: the integration connects and shows its status.
+Open the **Configuration** tab of the integration:
 
-## Usage
+- **Stops** (required): the stops to follow, separated by commas, e.g. `Pôle Bus, Victor Hugo`. Accents and case do not matter. The **Search a stop** button gives the exact name of a stop from a part of it. When two stops have the same name (there is a Libération stop in Valence and another one in Romans), the search also shows their id (`1:L_LIB10`): type that id to follow only one of them.
+- **Lines**: to keep only some lines, e.g. `C1, C3`. Empty: every line.
+- **Departures listed**: the number of departures in the "Next departures" feature (5 by default).
+- **"Bus approaching" (min)**: the delay of the "Bus approaching" trigger (5 minutes by default).
+- **Delay threshold (min)**: the delay from which the "Bus delayed" trigger fires (5 minutes by default).
+- **Refresh interval (s)**: how often the real-time data is read (60 seconds by default, 30 at least).
 
-The devices found by the integration show up in Gladys. You can add them to your dashboards and use them in your scenes.
+Save, then click **Test the connection**: the message gives the number of trips followed in real time, the number of buses running and the stops found (or not found).
+
+## Devices
+
+Go to the **Discovery** tab of the integration to add the devices:
+
+- **One device per followed stop** ("Citéa Pole Bus"…):
+  - **Next departure**: the next departure, in minutes;
+  - **Next departure line**: its line and destination, e.g. `C1 → Valence Valensolles`;
+  - **Next departure delay**: its delay in minutes (negative when early, 0 without real-time data);
+  - **Following departure** and **Following departure line**: the departure after it;
+  - **Next departures**: the list of the next departures, as text.
+- **Citéa network**: the number of **disruptions in progress**, the title of the **latest disruption** and the number of **buses running**.
+
+A canceled bus never counts as the next departure. The last stop of a trip is not a departure: a bus ending its trip at the stop is not listed.
+
+## Scenes and dashboards
+
+### Triggers
+
+Every trigger can be filtered by **stop** and by **line** (exact number, e.g. `C1`):
+
+- **Bus approaching**: a bus leaves a followed stop within the configured number of minutes. To leave on time: "when the C1 leaves Pôle Bus in 5 minutes, blink the hall light".
+- **Bus delayed**: a bus is late by at least the configured threshold.
+- **Bus canceled**: a departure of the next two hours is canceled.
+- **New disruption**: Citéa publishes a new disruption (works, diversion…). The disruptions already in progress when the integration starts do not fire.
+
+Each trigger fires once per bus. The scene receives the variables **stop**, **line**, **destination**, **minutes before departure**, **departure time**, **scheduled time** and **delay**; for a disruption: **line**, **lines concerned**, **title** and **description**.
+
+### Actions
+
+- **Get the next bus**: for a stop (and optionally a line), gives the minutes before departure, the line, the destination, the time, the delay and whether the time comes from the real-time data. Ideal for a morning message: "The next C1 leaves in 7 minutes". The **Bus found** output is false when no bus is expected.
+- **Get the disruptions**: the number and the list of the disruptions in progress, on the whole network or on one line.
+
+### Widget
+
+The **Next departures** widget shows the departure board of a stop (the first followed stop, or the one chosen in the widget settings): the next bus in large, then the list of departures with their line, destination, time, delay (in orange beyond the threshold) and the canceled buses (in red). It also shows the number of disruptions in progress and the time of the latest real-time data. The **Refresh** button reads the real-time data again at once.
+
+## Data and limits
+
+- The timetables come from the GTFS dataset of Valence Romans Mobilités, the real time from its GTFS-Realtime feeds. Both are published on the French national access point for transport data (transport.data.gouv.fr).
+- The real time only covers the trips the network already follows, usually the next hour. Beyond, the theoretical timetables are used.
+- When the real time does not answer, the integration goes on with the timetables and the Configuration screen reports the problem.
+- The integration only uses the Internet (no local connection) and only serves in France.
 
 ## Help
 
